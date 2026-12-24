@@ -9,7 +9,7 @@ vi.mock("axios", () => ({
 }));
 
 import axios from "axios";
-import DownloadManager from "./DownloadManager";
+import DownloadManager, { partPathFor, NotAMediaFileError } from "./DownloadManager";
 
 const mockedAxios = vi.mocked(axios);
 
@@ -107,7 +107,7 @@ describe("DownloadManager", () => {
     }
   });
 
-  it("cancels a queued task before it starts downloading", async () => {
+  it("pauses a queued task before it starts downloading", async () => {
     mockedAxios.mockImplementation(async () => ({
       data: makeHangingStream(),
       headers: {},
@@ -125,7 +125,7 @@ describe("DownloadManager", () => {
     const stopped = await manager.stopDownload(queuedUrl);
 
     expect(stopped).toBe(true);
-    await expect(queuedPromise).rejects.toThrow("Download cancelled by user");
+    await expect(queuedPromise).rejects.toThrow("Paused");
 
     // Clean up the blockers so their write streams close before the test ends.
     await Promise.all(blockerUrls.map((name) => manager.stopDownload(`https://example.com/${name}`)));
@@ -153,5 +153,149 @@ describe("DownloadManager", () => {
   it("returns false when stopping a download that doesn't exist", async () => {
     const stopped = await manager.stopDownload("https://example.com/never-started.txt");
     expect(stopped).toBe(false);
+  });
+
+  it("writes to a .part file and only renames it once the download is complete", async () => {
+    const content = "complete file";
+    mockedAxios.mockResolvedValue({
+      status: 200,
+      data: makeStream(content),
+      headers: { "content-length": String(content.length) },
+    } as never);
+
+    const savePath = path.join(tmpDir, "nested", "show", "ep.mp4");
+    await manager.downloadFile("https://example.com/ep.mp4", savePath);
+
+    expect(fs.readFileSync(savePath, "utf-8")).toBe(content);
+    expect(fs.existsSync(partPathFor(savePath))).toBe(false);
+  });
+
+  it("resumes from an existing .part file with a Range request", async () => {
+    const savePath = path.join(tmpDir, "resume.mp4");
+    fs.writeFileSync(partPathFor(savePath), "hello ");
+
+    mockedAxios.mockResolvedValue({
+      status: 206,
+      data: makeStream("world"),
+      headers: { "content-length": "5", "content-range": "bytes 6-10/11" },
+    } as never);
+
+    const progress: number[] = [];
+    await manager.downloadFile("https://example.com/resume.mp4", savePath, (p) => progress.push(p));
+
+    const request = mockedAxios.mock.calls[0][0] as unknown as { headers?: Record<string, string> };
+    expect(request.headers).toEqual({ Range: "bytes=6-" });
+    expect(fs.readFileSync(savePath, "utf-8")).toBe("hello world");
+    expect(progress[0]).toBe(54); // starts from the bytes already on disk, not 0
+    expect(progress[progress.length - 1]).toBe(100);
+  });
+
+  it("starts over when the server ignores the Range request", async () => {
+    const savePath = path.join(tmpDir, "restart.mp4");
+    fs.writeFileSync(partPathFor(savePath), "stale bytes");
+
+    mockedAxios.mockResolvedValue({
+      status: 200,
+      data: makeStream("fresh"),
+      headers: { "content-length": "5" },
+    } as never);
+
+    await manager.downloadFile("https://example.com/restart.mp4", savePath);
+
+    expect(fs.readFileSync(savePath, "utf-8")).toBe("fresh");
+  });
+
+  it("treats 416 on a resume as already complete", async () => {
+    const savePath = path.join(tmpDir, "done.mp4");
+    fs.writeFileSync(partPathFor(savePath), "all of it");
+    mockedAxios.mockResolvedValue({ status: 416, data: makeStream(""), headers: {} } as never);
+
+    await manager.downloadFile("https://example.com/done.mp4", savePath);
+
+    expect(fs.readFileSync(savePath, "utf-8")).toBe("all of it");
+  });
+
+  it("refuses a link that returns a web page, without retrying", async () => {
+    mockedAxios.mockResolvedValue({
+      status: 200,
+      data: makeStream("<html>not a video</html>"),
+      headers: { "content-type": "text/html; charset=utf-8" },
+    } as never);
+
+    const savePath = path.join(tmpDir, "page.mp4");
+    await expect(manager.downloadFile("https://example.com/page", savePath)).rejects.toBeInstanceOf(NotAMediaFileError);
+
+    expect(mockedAxios).toHaveBeenCalledTimes(1);
+    expect(fs.existsSync(savePath)).toBe(false);
+    expect(fs.existsSync(partPathFor(savePath))).toBe(false);
+  });
+
+  it("keeps the .part file when paused so it can resume later", async () => {
+    mockedAxios.mockImplementation(async () => {
+      const stream = new Readable({ read() {} });
+      stream.push(Buffer.from("partial"));
+      return { status: 200, data: stream, headers: { "content-length": "100" } } as never;
+    });
+
+    const url = "https://example.com/pause.mp4";
+    const savePath = path.join(tmpDir, "pause.mp4");
+    const promise = manager.downloadFile(url, savePath);
+    await new Promise((resolve) => setTimeout(resolve, 20));
+
+    await manager.stopDownload(url);
+    await expect(promise).rejects.toThrow("Paused");
+
+    expect(fs.readFileSync(partPathFor(savePath), "utf-8")).toBe("partial");
+  });
+
+  it("deletes the .part file when cancelled", async () => {
+    mockedAxios.mockImplementation(async () => {
+      const stream = new Readable({ read() {} });
+      stream.push(Buffer.from("partial"));
+      return { status: 200, data: stream, headers: { "content-length": "100" } } as never;
+    });
+
+    const url = "https://example.com/cancel.mp4";
+    const savePath = path.join(tmpDir, "cancel.mp4");
+    const promise = manager.downloadFile(url, savePath).catch((e) => e);
+    await new Promise((resolve) => setTimeout(resolve, 20));
+
+    await manager.cancelDownload(url);
+
+    expect(((await promise) as Error).message).toBe("Download cancelled by user");
+    expect(fs.existsSync(partPathFor(savePath))).toBe(false);
+  });
+
+  it("returns the same download when a URL is started twice", async () => {
+    mockedAxios.mockResolvedValue({
+      status: 200,
+      data: makeStream("once"),
+      headers: { "content-length": "4" },
+    } as never);
+
+    const savePath = path.join(tmpDir, "dup.mp4");
+    const first = manager.downloadFile("https://example.com/dup.mp4", savePath);
+    const second = manager.downloadFile("https://example.com/dup.mp4", savePath);
+
+    expect(second).toBe(first);
+    expect(manager.isBusy("https://example.com/dup.mp4")).toBe(true);
+    await first;
+    expect(manager.isBusy("https://example.com/dup.mp4")).toBe(false);
+    expect(mockedAxios).toHaveBeenCalledTimes(1);
+  });
+
+  it("fails and keeps the partial file when the connection closes early", async () => {
+    mockedAxios.mockImplementation(async () => ({
+      status: 200,
+      data: makeStream("short"),
+      headers: { "content-length": "50" },
+    }) as never);
+
+    const fast = new DownloadManager({ maxRetries: 1 });
+    const savePath = path.join(tmpDir, "short.mp4");
+
+    await expect(fast.downloadFile("https://example.com/short.mp4", savePath)).rejects.toThrow("Connection closed early");
+    expect(fs.existsSync(savePath)).toBe(false);
+    expect(fs.readFileSync(partPathFor(savePath), "utf-8")).toBe("short");
   });
 });
