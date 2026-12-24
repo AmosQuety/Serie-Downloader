@@ -83,6 +83,7 @@ describe("registerHistoryHandlers", () => {
       db,
       store: { get: vi.fn(), set: vi.fn() } as unknown as IpcContext["store"],
       downloadManager: {} as IpcContext["downloadManager"],
+      downloadService: {} as IpcContext["downloadService"],
     };
     registerHistoryHandlers(ctx);
   });

@@ -16,9 +16,10 @@ export function registerPlaybackHandlers({ db }: IpcContext) {
       // We don't await here if we want the UI to be responsive,
       // but the requirement says "upon closing the player" update DB.
       // So we can do it in the background.
-      playerManager.playFile(filePath, startTime).then(() => {
-        logInfo(`Playback finished for ${filePath}`);
-      });
+      playerManager
+        .playFile(filePath, startTime)
+        .then(() => logInfo(`Playback finished for ${filePath}`))
+        .catch((error) => logError(`Playback failed for ${filePath}`, error));
 
       return { success: true };
     } catch (error) {

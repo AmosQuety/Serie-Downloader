@@ -1,16 +1,5 @@
 import { SeriesMetadata, EpisodeMetadata } from '../src/types/sources';
-import {
-  ArchiveOrgSource,
-  LOCSource,
-  PublicDomainMovieSource,
-  YouTubeSource,
-  NFBSource,
-  NASAStockSource,
-  OpenCultureSource,
-  BritishCouncilSource,
-  VimeoCCSource,
-  PrattArchiveSource
-} from './sources';
+import { ArchiveOrgSource, LOCSource, NASAStockSource } from './sources';
 
 export interface VideoSource {
   readonly id: string;
@@ -21,19 +10,18 @@ export interface VideoSource {
   getDownloadUrl(episodeId: string): Promise<string>;
 }
 
+/**
+ * Only sources with an official API that returns direct media files.
+ *
+ * Seven earlier sources were removed: YouTube, Vimeo CC, NFB, Open Culture,
+ * British Council, Pratt Archive and Public Domain Movie. They returned web
+ * pages or embedded players rather than files (so "downloads" saved HTML as
+ * .mp4), Vimeo CC was an empty stub, and getting the video out of YouTube or
+ * Vimeo players would mean going around those sites' terms. They can be
+ * restored from git history if a proper API route appears.
+ */
 function createDefaultSources(): VideoSource[] {
-  return [
-    new ArchiveOrgSource(),
-    new LOCSource(),
-    new PublicDomainMovieSource(),
-    new YouTubeSource(),
-    new NFBSource(),
-    new NASAStockSource(),
-    new OpenCultureSource(),
-    new BritishCouncilSource(),
-    new VimeoCCSource(),
-    new PrattArchiveSource(),
-  ];
+  return [new ArchiveOrgSource(), new LOCSource(), new NASAStockSource()];
 }
 
 export class SourceManager {
@@ -41,7 +29,7 @@ export class SourceManager {
 
   /**
    * Accepts an explicit source list so tests can inject fakes instead of
-   * hitting the real "Big 10" scrapers over the network.
+   * hitting the real sources over the network.
    */
   constructor(sources: VideoSource[] = createDefaultSources()) {
     for (const source of sources) {

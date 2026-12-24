@@ -8,11 +8,47 @@ import { SettingsView } from "./pages/SettingsView";
 import { useDownloadStore } from "./store/useDownloadStore";
 import { ToastProvider } from "./components/ToastProvider";
 import { useToast } from "./hooks/useToast";
-import { DownloadCompleteMetadata } from "./types";
+import { DownloadCompleteMetadata, DownloadItem } from "./types";
+
+function toItemStatus(status: string): DownloadItem["status"] {
+  switch (status) {
+    case "downloading":
+    case "paused":
+    case "error":
+    case "completed":
+      return status;
+    default:
+      return "pending";
+  }
+}
 
 const AppContent: React.FC = () => {
   const { showToast } = useToast();
   const updateDownload = useDownloadStore((state) => state.updateDownload);
+  const restoreQueue = useDownloadStore((state) => state.restoreQueue);
+
+  // The queue is kept in the database, so it survives a restart. Load it
+  // once when the window opens.
+  useEffect(() => {
+    window.electronAPI.getDownloadQueue().then((rows) => {
+      restoreQueue(
+        rows.map((row) => ({
+          id: `restored-${row.url}`,
+          url: row.url,
+          savePath: row.save_path ?? "",
+          progress: row.progress ?? 0,
+          status: toItemStatus(row.status),
+          error: row.error ?? undefined,
+          metadata: {
+            title: row.title ?? undefined,
+            season: row.season ?? undefined,
+            episode: row.episode ?? undefined,
+            episodeTitle: row.episode_title ?? undefined,
+          },
+        }))
+      );
+    }).catch((error) => console.error("Could not load the download queue:", error));
+  }, [restoreQueue]);
 
   useEffect(() => {
     const handleProgress = (data: { url: string; progress: number; savePath: string }) => {
@@ -43,7 +79,12 @@ const AppContent: React.FC = () => {
       showToast(`Failed: ${data.error}`, "error");
     };
 
+    const handlePaused = (data: { url: string }) => {
+      updateDownload(data.url, { status: "paused" });
+    };
+
     window.electronAPI.onDownloadProgress(handleProgress);
+    window.electronAPI.onDownloadPaused(handlePaused);
     window.electronAPI.onDownloadComplete(handleComplete);
     window.electronAPI.onDownloadError(handleError);
 

@@ -8,8 +8,11 @@ import path from "node:path";
 
 import DownloadManager from "./DownloadManager";
 import Store from "electron-store";
-import { logInfo, logError } from "./logger";
 import { registerAllIpcHandlers } from "./ipc";
+import { initDatabase } from "./database";
+import { createDownloadService } from "./downloadService";
+import { kbpsToBytesPerSecond } from "./ipc/downloadHandlers";
+import { UpdateManager } from "./UpdateManager";
 
 // Initialize electron-store for persistings settings
 const store = new Store();
@@ -42,6 +45,7 @@ process.env.VITE_PUBLIC = VITE_DEV_SERVER_URL
 // ----------------------
 
 let win: BrowserWindow | null = null;
+let updateManager: UpdateManager | null = null;
 
 // Create DownloadManager instance
 const downloadManager = new DownloadManager();
@@ -52,80 +56,17 @@ const downloadManager = new DownloadManager();
 
 const dbPath = path.join(app.getPath("userData"), "downloads.db");
 const db: BetterSqlite3.Database = new Database(dbPath);
+initDatabase(db);
 
-// Initialize schema
-db.exec(`
-  CREATE TABLE IF NOT EXISTS download_history (
-    id INTEGER PRIMARY KEY AUTOINCREMENT,
-    url TEXT UNIQUE,
-    save_path TEXT,
-    status TEXT,
-    progress INTEGER,
-    title TEXT,
-    season INTEGER,
-    episode INTEGER,
-    thumbnail TEXT,
-    backdrop TEXT,
-    genres TEXT,
-    description TEXT,
-    rating TEXT,
-    source_id TEXT,
-    created_at DATETIME DEFAULT CURRENT_TIMESTAMP
-  );
+const downloadService = createDownloadService({
+  db,
+  downloadManager,
+  getWindow: () => win,
+});
 
-  CREATE TABLE IF NOT EXISTS series (
-    id TEXT PRIMARY KEY,
-    title TEXT,
-    description TEXT,
-    thumbnail TEXT,
-    backdrop TEXT,
-    genres TEXT,
-    rating TEXT,
-    source_id TEXT,
-    created_at DATETIME DEFAULT CURRENT_TIMESTAMP
-  );
-
-  CREATE TABLE IF NOT EXISTS episodes (
-    id TEXT PRIMARY KEY,
-    series_id TEXT,
-    title TEXT,
-    season INTEGER,
-    number INTEGER,
-    download_url TEXT,
-    status TEXT DEFAULT 'pending',
-    progress INTEGER DEFAULT 0,
-    save_path TEXT,
-    source_id TEXT,
-    created_at DATETIME DEFAULT CURRENT_TIMESTAMP,
-    FOREIGN KEY(series_id) REFERENCES series(id)
-  );
-
-  CREATE TABLE IF NOT EXISTS playback_history (
-    id INTEGER PRIMARY KEY AUTOINCREMENT,
-    file_path TEXT UNIQUE,
-    last_position REAL DEFAULT 0,
-    duration REAL DEFAULT 0,
-    updated_at DATETIME DEFAULT CURRENT_TIMESTAMP
-  );
-`);
-
-import { UpdateManager } from "./UpdateManager";
-
-// migration for existing systems
-try {
-  db.exec(`
-    ALTER TABLE download_history ADD COLUMN backdrop TEXT;
-    ALTER TABLE download_history ADD COLUMN genres TEXT;
-    ALTER TABLE download_history ADD COLUMN thumbnail TEXT;
-    ALTER TABLE download_history ADD COLUMN description TEXT;
-    ALTER TABLE download_history ADD COLUMN rating TEXT;
-    ALTER TABLE download_history ADD COLUMN source_id TEXT;
-    ALTER TABLE series ADD COLUMN backdrop TEXT;
-    ALTER TABLE series ADD COLUMN genres TEXT;
-  `);
-} catch (e) {
-  // columns probably exist
-}
+// Apply the saved speed limit (stored in KB/s) from the start, not only
+// after the Settings page is saved again.
+downloadManager.setMaxSpeed(kbpsToBytesPerSecond(store.get("maxSpeed")));
 
 // ----------------------
 // IPC Handlers
@@ -137,38 +78,10 @@ function setupIPCHandlers() {
     db,
     store,
     downloadManager,
+    downloadService,
   });
 }
 
-// ----------------------
-// Auto-Resume Logic
-// ----------------------
-
-interface PendingEpisode {
-  download_url: string;
-  save_path: string;
-}
-
-async function resumePendingTasks() {
-  try {
-    const pending = db.prepare("SELECT * FROM episodes WHERE status = 'pending' OR status = 'downloading'").all() as PendingEpisode[];
-    logInfo(`Auto-resume: Found ${pending.length} pending tasks.`);
-    
-    for (const ep of pending) {
-      downloadManager.downloadFile(ep.download_url, ep.save_path, (progress) => {
-        if (win && !win.isDestroyed()) {
-          win.webContents.send("download-progress", {
-            url: ep.download_url,
-            progress: progress,
-            savePath: ep.save_path,
-          });
-        }
-      });
-    }
-  } catch (error) {
-    logError("Auto-resume failed", error);
-  }
-}
 // ----------------------
 
 function createWindow() {
@@ -186,10 +99,14 @@ function createWindow() {
   // Send initial message to renderer process
   win.webContents.on("did-finish-load", () => {
     win?.webContents.send("main-process-message", new Date().toLocaleString());
-    
-    // Check for updates
-    const updateManager = new UpdateManager(win!);
-    updateManager.checkForUpdates();
+
+    // Check for updates once per app run, and only in an installed build.
+    // This used to run on every page load, adding another set of updater
+    // listeners each time the window reloaded.
+    if (!updateManager && app.isPackaged && win) {
+      updateManager = new UpdateManager(win);
+      updateManager.checkForUpdates();
+    }
   });
 
   const setupMenu = () => {
@@ -236,6 +153,6 @@ app.whenReady().then(() => {
   setupIPCHandlers();
   createWindow();
 
-  // 3. Initialize auto-resume for unfinished downloads
-  resumePendingTasks();
+  // 3. Continue downloads that were running when the app last closed
+  downloadService.resumeInterrupted();
 });

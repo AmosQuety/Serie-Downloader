@@ -1,7 +1,7 @@
 import React, { useCallback, useState } from "react";
 import { Search as SearchIcon, Play, ChevronRight, Loader2, Info } from "lucide-react";
 import { SeriesMetadata, EpisodeMetadata, SeasonMetadata } from "../types/sources";
-import { useDownloadStore, selectAddDownload } from "../store/useDownloadStore";
+import { useDownloadStore, selectAddDownload, selectUpdateDownload } from "../store/useDownloadStore";
 import { useToast } from "../hooks/useToast";
 import { PosterSkeleton } from "../components/Skeleton";
 
@@ -20,6 +20,7 @@ export const SearchView = () => {
   const [isStartingDirect, setIsStartingDirect] = useState(false);
   
   const addDownloadStore = useDownloadStore(selectAddDownload);
+  const updateDownloadStore = useDownloadStore(selectUpdateDownload);
   const { showToast } = useToast();
 
   const handleSearch = useCallback(async (e: React.FormEvent | null) => {
@@ -96,14 +97,15 @@ export const SearchView = () => {
           addDownloadStore(downloadItem);
           
           window.electronAPI.startDownload(
-            episode.downloadUrl, 
-            basePath, 
+            episode.downloadUrl,
+            basePath,
             {
               seriesTitle: selectedSeries.title,
               season: episode.season,
               episode: episode.number,
               episodeTitle: episode.title
-            }
+            },
+            selectedSeries.sourceId
           );
         }
       }
@@ -128,14 +130,7 @@ export const SearchView = () => {
     const names: Record<string, string> = {
       'archive-org': 'Internet Archive',
       'loc-gov': 'Library of Congress',
-      'pd-movie': 'PD Movie Source',
-      'youtube-pd': 'YouTube PD',
-      'nfb-ca': 'NFB Canada',
-      'nasa-stock': 'NASA Stock',
-      'open-culture': 'Open Culture',
-      'british-council': 'British Council',
-      'vimeo-cc': 'Vimeo CC',
-      'pratt-archive': 'Pratt Archive'
+      'nasa-stock': 'NASA'
     };
     return names[id] || id;
   };
@@ -168,17 +163,17 @@ export const SearchView = () => {
         }
       });
 
-      await window.electronAPI.startDownload(directUrl, basePath, { seriesTitle: title });
-      
-      // Save record to DB
-      await window.electronAPI.saveRecord({
-        url: directUrl,
-        save_path: basePath,
-        status: 'pending',
-        progress: 0,
-        title: title,
-        source_id: 'direct'
-      });
+      // Don't wait for the whole file here. The main process records the
+      // download and reports progress, completion or failure as events.
+      // (This used to await the full download and then save a "pending"
+      // record with the folder as its path, overwriting the finished one.)
+      window.electronAPI
+        .startDownload(directUrl, basePath, { seriesTitle: title }, 'direct')
+        .then((result) => {
+          if (!result.success && !result.paused && result.error) {
+            updateDownloadStore(directUrl, { status: 'error', error: result.error });
+          }
+        });
 
       showToast("Download started!", "success");
       setDirectUrl("");

@@ -29,7 +29,6 @@
     "framer-motion": "^12.23.12",
     "fs-extra": "^11.3.3",
     "lucide-react": "^0.544.0",
-    "playwright": "^1.58.2",
     "progress-stream": "^2.0.0",
     "react": "^18.2.0",
     "react-dom": "^18.2.0",
