@@ -8,16 +8,19 @@ import type {
   UpdateReadyInfo,
 } from "../src/types";
 import type { SeriesMetadata, EpisodeMetadata } from "../src/types/sources";
+import type { QueueRow } from "./downloadService";
 
 // Define the API interface for type safety
 export interface ElectronAPI {
   // Download functions
-  startDownload: (url: string, savePath: string, metadata?: PathMetadata) => Promise<{ success: boolean; message?: string; error?: string }>;
+  startDownload: (url: string, savePath: string, metadata?: PathMetadata, sourceId?: string) => Promise<{ success: boolean; paused?: boolean; message?: string; error?: string; savePath?: string }>;
+  getDownloadQueue: () => Promise<QueueRow[]>;
 
   // Progress listeners
   onDownloadProgress: (callback: (data: { url: string; progress: number; savePath: string }) => void) => () => void;
   onDownloadComplete: (callback: (data: { url: string; savePath: string; success: boolean; metadata: DownloadCompleteMetadata }) => void) => () => void;
   onDownloadError: (callback: (data: { url: string; savePath: string; error: string }) => void) => () => void;
+  onDownloadPaused: (callback: (data: { url: string; savePath: string }) => void) => () => void;
 
   // Download controls
   pauseDownload: (url: string) => Promise<{ success: boolean; error?: string }>;
@@ -77,9 +80,9 @@ const electronAPI: ElectronAPI = {
   },
 
   // Start download function using invoke for async response
-  startDownload: async (url: string, savePath: string, metadata?: PathMetadata) => {
+  startDownload: async (url: string, savePath: string, metadata?: PathMetadata, sourceId?: string) => {
     try {
-      const result = await ipcRenderer.invoke("start-download", { url, savePath, metadata });
+      const result = await ipcRenderer.invoke("start-download", { url, savePath, metadata, sourceId });
       return result;
     } catch (error) {
       console.error("Failed to start download:", error);
@@ -88,6 +91,20 @@ const electronAPI: ElectronAPI = {
         error: error instanceof Error ? error.message : "Unknown error" 
       };
     }
+  },
+
+  getDownloadQueue: async () => {
+    return await ipcRenderer.invoke("get-download-queue");
+  },
+
+  onDownloadPaused: (callback: (data: { url: string; savePath: string }) => void) => {
+    const wrappedCallback = (_event: IpcRendererEvent, data: { url: string; savePath: string }) => {
+      callback(data);
+    };
+    ipcRenderer.on("download-paused", wrappedCallback);
+    return () => {
+      ipcRenderer.removeListener("download-paused", wrappedCallback);
+    };
   },
 
   // Database bridge
@@ -159,6 +176,7 @@ const electronAPI: ElectronAPI = {
     ipcRenderer.removeAllListeners("download-progress");
     ipcRenderer.removeAllListeners("download-complete");
     ipcRenderer.removeAllListeners("download-error");
+    ipcRenderer.removeAllListeners("download-paused");
   },
 
   cancelDownload: async (url: string) => {
