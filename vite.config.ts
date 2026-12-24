@@ -20,8 +20,6 @@ export default defineConfig({
               // Tell Vite which modules to exclude from the bundle
               external: [
                 'better-sqlite3',
-                'playwright',
-                'playwright-core',
                 'axios',
                 'fs-extra',
                 'sanitize-filename',
