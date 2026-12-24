@@ -1,4 +1,5 @@
 import { spawn } from 'child_process';
+import { shell } from 'electron';
 import path from 'path';
 import fs from 'fs';
 import { logInfo, logError } from './logger';
@@ -17,21 +18,40 @@ class PlayerManager {
   }
 
   private detectPlayers() {
-    const commonPaths = [
-      // VLC
-      { name: 'VLC', type: 'vlc' as const, path: 'C:\\Program Files\\VideoLAN\\VLC\\vlc.exe' },
-      { name: 'VLC', type: 'vlc' as const, path: 'C:\\Program Files (x86)\\VideoLAN\\VLC\\vlc.exe' },
-      // MPV
-      { name: 'MPV', type: 'mpv' as const, path: 'C:\\Program Files\\mpv\\mpv.exe' },
-      { name: 'MPV', type: 'mpv' as const, path: path.join(process.env.LOCALAPPDATA || '', 'mpv\\mpv.exe') },
-    ];
+    const candidates = PlayerManager.candidatePaths(process.platform, process.env);
 
-    for (const p of commonPaths) {
-      if (fs.existsSync(p.path)) {
+    for (const p of candidates) {
+      if (!this.players.some((known) => known.path === p.path) && fs.existsSync(p.path)) {
         this.players.push(p);
         logInfo(`Detected player: ${p.name} at ${p.path}`);
       }
     }
+  }
+
+  /** Usual install locations of VLC and mpv on Windows, macOS and Linux. */
+  static candidatePaths(platform: NodeJS.Platform, env: NodeJS.ProcessEnv): PlayerInfo[] {
+    if (platform === 'win32') {
+      return [
+        { name: 'VLC', type: 'vlc', path: 'C:\\Program Files\\VideoLAN\\VLC\\vlc.exe' },
+        { name: 'VLC', type: 'vlc', path: 'C:\\Program Files (x86)\\VideoLAN\\VLC\\vlc.exe' },
+        { name: 'MPV', type: 'mpv', path: 'C:\\Program Files\\mpv\\mpv.exe' },
+        ...(env.LOCALAPPDATA ? [{ name: 'MPV', type: 'mpv' as const, path: path.win32.join(env.LOCALAPPDATA, 'mpv', 'mpv.exe') }] : []),
+      ];
+    }
+    if (platform === 'darwin') {
+      return [
+        { name: 'VLC', type: 'vlc', path: '/Applications/VLC.app/Contents/MacOS/VLC' },
+        { name: 'MPV', type: 'mpv', path: '/Applications/mpv.app/Contents/MacOS/mpv' },
+        { name: 'MPV', type: 'mpv', path: '/opt/homebrew/bin/mpv' },
+        { name: 'MPV', type: 'mpv', path: '/usr/local/bin/mpv' },
+      ];
+    }
+    return [
+      { name: 'VLC', type: 'vlc', path: '/usr/bin/vlc' },
+      { name: 'VLC', type: 'vlc', path: '/snap/bin/vlc' },
+      { name: 'MPV', type: 'mpv', path: '/usr/bin/mpv' },
+      { name: 'MPV', type: 'mpv', path: '/usr/local/bin/mpv' },
+    ];
   }
 
   public getAvailablePlayers(): PlayerInfo[] {
@@ -52,15 +72,18 @@ class PlayerManager {
   }
 
   public async playFile(filePath: string, startTime: number = 0): Promise<void> {
+    const sanitizedPath = this.sanitizePath(filePath);
     const player = this.players[0]; // Default to first detected
     if (!player) {
-      // Fallback to default OS association if no specific player is found
-      logInfo('No specific player detected, falling back to OS default.');
-      spawn('cmd', ['/c', 'start', '""', filePath], { shell: true });
+      // Open with the system's default app. This replaces a "cmd /c start"
+      // call that ran through a shell with the file name unescaped (a name
+      // containing & or | could run commands) and only worked on Windows.
+      logInfo('No specific player detected, opening with the system default app.');
+      const failure = await shell.openPath(sanitizedPath);
+      if (failure) throw new Error(failure);
       return;
     }
 
-    const sanitizedPath = this.sanitizePath(filePath);
     const args: string[] = [sanitizedPath];
 
     if (startTime > 0) {

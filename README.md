@@ -8,6 +8,9 @@ A premium, modern media center and automated serie downloader built with the Ele
 
 - **📺 Professional Media Center**: Automatically enriches your videos with thumbnails, descriptions, and ratings.
 - **🔗 Direct Download support**: Paste any direct URL to fetch content directly into your organized library.
+- **⏯️ Real pause and resume**: Downloads are written to a `.part` file and continue where they stopped (HTTP Range), after a pause, a dropped connection or an app restart.
+- **🗂️ Persistent queue**: The queue lives in the database, so it is still there after you close and reopen the app.
+- **📚 Open content sources**: Internet Archive, the Library of Congress and NASA, all through their official APIs, which return direct video files.
 - **⚡ High-Speed Architecture**: Built on Vite for near-instant development and optimized production bundles.
 - **💾 Robust Persistence**: Uses `better-sqlite3` for lightning-fast database operations and reliable history tracking.
 - **🚀 Automated Releases**: Integrated with GitHub Actions for automated Windows installer generation.
@@ -23,7 +26,7 @@ A premium, modern media center and automated serie downloader built with the Ele
 - **Database**: better-sqlite3
 - **Animations**: Framer Motion
 - **State Management**: Zustand
-- **Networking**: Axios, Playwright (for scraping logic)
+- **Networking**: Axios, Cheerio
 
 ---
 
